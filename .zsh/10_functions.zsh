@@ -16,17 +16,24 @@ function get_file_age_seconds() {
   fi
 }
 
-function wait_for_ssh {
+wait_for_ssh() {
+    local target="$1"
 
-  ssh $1
-  while test $? -gt 0
-  do
-    echo "Trying again in 5s..."
-    sleep 5 # highly recommended - if it's in your local network, it can try an awful lot pretty quick...
-    echo "Trying again..."
-    ssh $1
-  done
+    echo "Waiting for SSH on ${target}..."
 
+    until ssh -o ConnectTimeout=3 -o BatchMode=yes "$target" true 2>/dev/null; do
+        echo "Host unreachable, retrying in 5s..."
+        sleep 5
+    done
+
+    echo "Host ready. Connecting..."
+
+    # Force TTY allocation (-t) if a remote command is passed
+    if [ "$#" -gt 1 ]; then
+        ssh -t "$@"
+    else
+        ssh "$@"
+    fi
 }
 
 function updateme {
