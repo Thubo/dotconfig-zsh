@@ -1,4 +1,5 @@
-# Configure FZF Preview Window Settings
+# Configure FZF Settings
+export FZF_CTRL_T_COMMAND='rg --files --no-ignore --follow --glob "!.git/*" --glob "!node_modules/*" --glob "!vendor/*" 2> /dev/null'
 export FZF_PREVIEW_WINDOW='right:65%:nohidden'
 
 # Search filenames in current dir
