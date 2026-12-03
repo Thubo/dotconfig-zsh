@@ -1,138 +1,217 @@
-function get_file_age_seconds() {
+get_file_age_seconds() {
   local filename="$1"
-  if [ -f "$filename" ]; then
-    local current_time=$(date +%s)
-    if [[ $(uname) == 'Darwin' ]]; then
-      local last_modified=$(stat -f '%Sm' "$filename")
-      local last_modified_epoch=$(date -j -f '%b %d %T %Y' $last_modified +%s)
-    else
-      local last_modified=$(stat -c "%Y" "$filename")
-      local last_modified_epoch=$last_modified
-    fi
-    local age=$((current_time - last_modified_epoch))
-    echo "$age"
-  else
-    echo "File not found or not a regular file"
+  if [[ -z "$filename" || ! -f "$filename" ]]; then
+    print -u2 "get_file_age_seconds: file not found or not a regular file: ${filename:-<empty>}"
+    return 1
   fi
+
+  zmodload -F zsh/stat b:zstat
+  zmodload zsh/datetime
+
+  local -A st
+  zstat -H st -- "$filename" || return 1
+  print -r -- $(( EPOCHSECONDS - st[mtime] ))
 }
 
 wait_for_ssh() {
-    local target="$1"
+  if (( $# == 0 )); then
+    print -u2 "Usage: wait_for_ssh [ssh_options...] <target> [command...]"
+    return 1
+  fi
 
-    echo "Waiting for SSH on ${target}..."
+  local -a ssh_opts=()
+  local -a args=("$@")
+  local i=1
 
-    until ssh -o ConnectTimeout=3 -o BatchMode=yes "$target" true 2>/dev/null; do
-        echo "Host unreachable, retrying in 5s..."
-        sleep 5
-    done
+  # Separate leading ssh options from the target host
+  while (( i <= $#args )); do
+    case "${args[$i]}" in
+      --)
+        (( i++ ))
+        break
+        ;;
+      -[BbcDEeFIiJLlmOopQRSWw])
+        if (( i + 1 > $#args )); then
+          print -u2 "wait_for_ssh: option ${args[$i]} requires an argument"
+          return 1
+        fi
+        ssh_opts+=("${args[$i]}" "${args[$((i + 1))]}")
+        (( i += 2 ))
+        ;;
+      -*)
+        ssh_opts+=("${args[$i]}")
+        (( i++ ))
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
 
-    echo "Host ready. Connecting..."
+  if (( i > $#args )); then
+    print -u2 "wait_for_ssh: missing target host"
+    return 1
+  fi
 
-    # Force TTY allocation (-t) if a remote command is passed
-    if [ "$#" -gt 1 ]; then
-        ssh -t "$@"
-    else
-        ssh "$@"
-    fi
+  local target="${args[$i]}"
+  local -a remote_cmd=()
+  if (( i < $#args )); then
+    remote_cmd=("${args[i+1,-1]}")
+  fi
+
+  print -r -- "Waiting for SSH on ${target}..."
+
+  until ssh -o ConnectTimeout=3 -o BatchMode=yes "${ssh_opts[@]}" -- "$target" true 2>/dev/null; do
+    print -r -- "Host unreachable (or auth/host-key rejected in BatchMode), retrying in 5s..."
+    sleep 5
+  done
+
+  print -r -- "Host ready. Connecting..."
+
+  # Force TTY allocation (-t) if a remote command is passed
+  if (( $#remote_cmd > 0 )); then
+    ssh -t "${ssh_opts[@]}" -- "$target" "${remote_cmd[@]}"
+  else
+    ssh "${ssh_opts[@]}" -- "$target"
+  fi
 }
 
-function updateme {
-
-  unameOut="$(uname -s)"
-  case "${unameOut}" in
-    Linux*)     machine=Linux;;
-    Darwin*)    machine=Mac;;
-    CYGWIN*)    machine=Cygwin;;
-    MINGW*)     machine=MinGw;;
-    *)          machine="UNKNOWN:${unameOut}"
+updateme() {
+  local platform="Unknown (${OSTYPE})"
+  case "$OSTYPE" in
+    darwin*) platform="macOS" ;;
+    linux*)
+      if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+        platform="WSL (${WSL_DISTRO_NAME})"
+      else
+        platform="Linux"
+      fi
+      ;;
   esac
 
-  echo
-  echo "# Updating configs, repos and tools"
-  echo
+  print -r -- ""
+  print -r -- "# Updating configs, repos and tools"
+  print -r -- ""
 
-  vcsh pull
-
-  vim +PlugUpgrade +PlugUpdate +qall
-
-  if [[ -f $ZSH_CUSTOM/.mrconfig ]] ; then
-    mr -j10 -m -c $ZSH_CUSTOM/.mrconfig up
+  if (( $+commands[vcsh] )); then
+    vcsh pull
   fi
 
-  if [[ -f $HOME/.src/.mrconfig ]] ; then
-    mr -j10 -m -c $HOME/.src/.mrconfig up
+  if (( $+commands[vim] )) && [[ -f "$HOME/.vim/autoload/plug.vim" ]]; then
+    vim +PlugUpgrade +PlugUpdate +qall
   fi
 
-  if [[ -f $HOME/.bin/vcsh ]] ; then
-    curl -fsLS https://github.com/RichiH/vcsh/releases/latest/download/vcsh-standalone.sh > $HOME/.bin/vcsh
-    chmod +x $HOME/.bin/vcsh
-  fi
-
-  echo
-  echo "# Running update commands for ${machine}"
-  echo
-
-  if [[ ${machine} == "Mac" ]] ; then
-    brew update
-    brew upgrade
-
-    if command -v asdf &> /dev/null; then
-      asdf plugin update --all
+  if (( $+commands[mr] )); then
+    if [[ -f "$ZSH_CUSTOM/.mrconfig" ]]; then
+      mr -j10 -m -c "$ZSH_CUSTOM/.mrconfig" up
     fi
 
-    if command -v gcloud &> /dev/null; then
-      gcloud components update -q
+    if [[ -f "$HOME/.src/.mrconfig" ]]; then
+      mr -j10 -m -c "$HOME/.src/.mrconfig" up
     fi
   fi
 
-  if [[ ${machine} == "Linux" ]] ; then
-    sudo apt update
-    sudo apt dist-upgrade -y
-    sudo apt autoremove -y
-    sudo apt autoclean
-
-    if command -v docker &> /dev/null && docker ps &> /dev/null ; then
-      echo
-      echo "# Updating Docker Containers via Watchtower"
-      echo
-      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /etc/localtime:/etc/localtime:ro nickfedor/watchtower:latest --run-once 2>&1
-      docker system prune -af --volumes
+  if [[ -f "$HOME/.bin/vcsh" ]] && (( $+commands[curl] )); then
+    local vcsh_tmp
+    if vcsh_tmp=$(mktemp "$HOME/.bin/vcsh.XXXXXX"); then
+      if curl -fsLS -o "$vcsh_tmp" https://github.com/RichiH/vcsh/releases/latest/download/vcsh-standalone.sh; then
+        chmod +x "$vcsh_tmp" && mv -f -- "$vcsh_tmp" "$HOME/.bin/vcsh"
+      else
+        rm -f -- "$vcsh_tmp"
+        print -u2 "updateme: failed to download vcsh standalone script"
+      fi
     fi
-
   fi
 
-  echo
-  echo "# Oh-My-ZSH"
-  echo
+  print -r -- ""
+  print -r -- "# Running update commands for ${platform}"
+  print -r -- ""
 
-  omz update -y
+  if (( $+commands[brew] )); then
+    brew update && brew upgrade
+  fi
 
+  if (( $+commands[asdf] )); then
+    asdf plugin update --all
+  fi
+
+  if (( $+commands[gcloud] )); then
+    gcloud components update -q
+  fi
+
+  if [[ "$OSTYPE" == linux* ]]; then
+    if (( $+commands[apt] )); then
+      sudo apt update
+      sudo apt dist-upgrade -y
+      sudo apt autoremove -y
+      sudo apt autoclean
+    fi
+
+    if (( $+commands[docker] )) && docker ps &> /dev/null; then
+      print -r -- ""
+      print -r -- "# Updating Docker Containers via Watchtower"
+      print -r -- ""
+      local -a watchtower_mounts=(-v /var/run/docker.sock:/var/run/docker.sock)
+      [[ -e /etc/localtime ]] && watchtower_mounts+=(-v /etc/localtime:/etc/localtime:ro)
+      docker run --rm "${watchtower_mounts[@]}" nickfedor/watchtower:latest --run-once
+      docker system prune -af
+    fi
+  fi
+
+  if (( $+functions[omz] )); then
+    print -r -- ""
+    print -r -- "# Oh-My-ZSH"
+    print -r -- ""
+    omz update
+  fi
 }
 
 clear_kubeconfig() {
-  if [ -n "$HOME" ]; then
-    # delete any existing ~/.kube/config
-    find "$HOME/.kube" -maxdepth 1 -type f -name config -print0 | xargs -0 rm --
+  if [[ -z "$HOME" ]]; then
+    print -u2 "clear_kubeconfig: HOME is not set"
+    return 1
+  fi
 
-    # show currently available contexts (should be empty)
+  rm -f -- "$HOME/.kube/config"
+
+  if (( $+commands[kubectl] )); then
     kubectl config get-contexts
   fi
 }
 
 set_kubeconfig() {
-  if [ -n "$HOME" ]; then
-    # delete any existing ~/.kube/config
-    find "$HOME/.kube" -maxdepth 1 -type f -name config -print0 | xargs -0 rm --
-
-    # concat the new ~/.kube/config from yaml files
-    local KUBECONFIG=$(find "$HOME/.kube" -type f -name '*.yaml' | sort | tr '\n' ':' | sed 's/:$//')
-    if [ -z "$KUBECONFIG" ]; then
-      echo "No .yaml files found in $HOME/.kube/"
-      return 1
-    fi
-    KUBECONFIG=$(find "$HOME/.kube" -type f -name '*.yaml' | sort | tr '\n' ':' | sed 's/:$//') kubectl config view --flatten > "$HOME/.kube/config"
-
-    # show currently available contexts (should contain the contexts from the yaml files)
-    kubectl config get-contexts
+  if [[ -z "$HOME" ]]; then
+    print -u2 "set_kubeconfig: HOME is not set"
+    return 1
   fi
+
+  if (( ! $+commands[kubectl] )); then
+    print -u2 "set_kubeconfig: kubectl not found"
+    return 1
+  fi
+
+  if [[ ! -d "$HOME/.kube" ]]; then
+    print -u2 "set_kubeconfig: directory not found: $HOME/.kube"
+    return 1
+  fi
+
+  local -a files=("$HOME/.kube"/**/*.yaml(N.on))
+  if (( $#files == 0 )); then
+    print -u2 "set_kubeconfig: no .yaml files found in $HOME/.kube/"
+    return 1
+  fi
+
+  local kubeconfig="${(j.:.)files}"
+  local tmp_config
+  tmp_config=$(mktemp "$HOME/.kube/config.XXXXXX") || return 1
+
+  if KUBECONFIG="$kubeconfig" kubectl config view --flatten > "$tmp_config"; then
+    chmod 600 "$tmp_config" && mv -f -- "$tmp_config" "$HOME/.kube/config"
+  else
+    rm -f -- "$tmp_config"
+    print -u2 "set_kubeconfig: failed to flatten kubeconfig"
+    return 1
+  fi
+
+  kubectl config get-contexts
 }
