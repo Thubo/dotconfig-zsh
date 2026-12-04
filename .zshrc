@@ -9,11 +9,41 @@
 # PATH & Locale
 # -----------------------------------------------------------------------------
 typeset -U path PATH
-for dir in "/usr/local/bin" "$HOME/.bin" "$HOME/.local/bin"; do
-  [[ -d "$dir" ]] && path=("$dir" $path)
+
+# Initialize Homebrew environment early (sets HOMEBREW_PREFIX, MANPATH, INFOPATH)
+if [[ -z "${HOMEBREW_PREFIX:-}" ]]; then
+  for _brew_bin in \
+    /opt/homebrew/bin/brew \
+    /usr/local/bin/brew \
+    /home/linuxbrew/.linuxbrew/bin/brew \
+    "$HOME/.linuxbrew/bin/brew" \
+    "${commands[brew]:-}"; do
+    if [[ -n "$_brew_bin" && -x "$_brew_bin" ]]; then
+      eval "$("$_brew_bin" shellenv)"
+      break
+    fi
+  done
+  unset _brew_bin
+fi
+
+# Enforce PATH precedence (highest priority first) — also recovers from macOS
+# path_helper pushing /usr/bin ahead of Homebrew in login shells / tmux.
+_prepend_paths=(
+  "$HOME/.local/bin"
+  "$HOME/.bin"
+)
+if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then
+  _prepend_paths+=("$HOMEBREW_PREFIX/bin" "$HOMEBREW_PREFIX/sbin")
+fi
+_prepend_paths+=("/usr/local/bin" "/usr/local/sbin")
+
+_existing_prepend=()
+for _dir in "${_prepend_paths[@]}"; do
+  [[ -d "$_dir" ]] && _existing_prepend+=("$_dir")
 done
+path=("${_existing_prepend[@]}" $path)
 [[ -d "$HOME/.lmstudio/bin" ]] && path+=("$HOME/.lmstudio/bin")
-unset dir
+unset _prepend_paths _existing_prepend _dir
 
 export LANG="en_US.UTF-8"
 export LC_CTYPE="en_US.UTF-8"
@@ -31,9 +61,8 @@ zstyle ':omz:update' frequency 6
 
 plugins=()
 
-# Load brew first so Homebrew-installed tools are on PATH for later plugins
-if [[ "$OSTYPE" == darwin* ]] || (( $+commands[brew] )) \
-  || [[ -x /home/linuxbrew/.linuxbrew/bin/brew || -x "$HOME/.linuxbrew/bin/brew" ]]; then
+# Load brew plugin (aliases & completions) when Homebrew is installed
+if [[ -n "${HOMEBREW_PREFIX:-}" ]] || (( $+commands[brew] )); then
   plugins+=(brew)
 fi
 [[ "$OSTYPE" == darwin* && -n "${ITERM_SESSION_ID:-}" ]] && plugins+=(iterm2)
@@ -49,9 +78,9 @@ plugins+=(
   zsh-z
 )
 
-# Tool-specific plugins (loaded only when installed, including Apple Silicon Homebrew)
+# Tool-specific plugins (loaded only when installed)
 _has_cmd() {
-  (( $+commands[$1] )) || [[ -x "/opt/homebrew/bin/$1" ]]
+  (( $+commands[$1] ))
 }
 
 _has_dir() {
