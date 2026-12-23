@@ -1,3 +1,5 @@
+(( $+commands[fzf] )) || return 0
+
 # Configure FZF Settings
 if (( $+commands[rg] )); then
   export FZF_CTRL_T_COMMAND='rg --files --no-ignore --follow --glob "!.git/*" --glob "!node_modules/*" --glob "!vendor/*" 2> /dev/null'
