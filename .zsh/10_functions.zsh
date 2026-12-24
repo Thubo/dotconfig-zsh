@@ -143,8 +143,11 @@ updateme() {
     if (( $+commands[apt] )); then
       sudo apt update
       sudo apt dist-upgrade -y
-      sudo apt autoremove -y
+      sudo apt autoremove -y --purge
       sudo apt autoclean
+      if (( $+commands[dkms] )); then
+        dkms status
+      fi
     fi
 
     if (( $+commands[docker] )) && docker ps &> /dev/null; then
